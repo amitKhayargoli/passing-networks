@@ -1,0 +1,13 @@
+node_modules/
+.next/
+*.pyc
+__pycache__/
+.env
+.env.local
+
+*.md
+!README.md
+!frontend/README.md
+!frontend/AGENTS.md
+!frontend/CLAUDE.md
+*.pdf
