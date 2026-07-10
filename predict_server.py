@@ -1041,6 +1041,568 @@ def get_progressive_passes(df, team_name):
 # ---------------------------------------------------------------------------
 # ADVANCED INSIGHTS
 # ---------------------------------------------------------------------------
+def calculate_advanced_insights(df, team_name):
+    """Calculate advanced analytical insights — matches legacy api_server.py"""
+    insights = {
+        "vulnerabilities": [],
+        "strengths": [],
+        "key_moments": [],
+        "progressive_stats": {},
+        "pressure_stats": {},
+        "territorial": {},
+        "xt_stats": {},
+        "narrative": {},
+        "pass_sequences": {},
+        "ppda": {},
+        "pass_directions": {},
+        "field_tilt": {},
+        "team_shape": {},
+        "advanced_network": {},
+    }
+
+    team_df = df[df["team_name"] == team_name]
+    team_passes = team_df[team_df["event_type"] == "Pass"].copy()
+    successful_passes = team_passes[team_passes["pass_outcome_name"].isna()]
+    failed_passes = team_passes[team_passes["pass_outcome_name"].notna()]
+
+    if len(team_passes) == 0:
+        return insights
+
+    # === PERIOD-AWARE SCALING ===
+    min_minute = df["minute"].min() if "minute" in df.columns else 0
+    max_minute = df["minute"].max() if "minute" in df.columns else 90
+    period_duration = max(max_minute - min_minute, 1)
+    scale_factor = min(period_duration / 90, 1.0)
+    xt_low_threshold = 0.8 * scale_factor
+    xt_high_threshold = 1.5 * scale_factor
+    min_pressure_situations = max(5, int(10 * scale_factor))
+
+    total_passes = len(team_passes)
+    pass_accuracy = len(successful_passes) / total_passes * 100 if total_passes > 0 else 0
+
+    # === xT ANALYSIS ===
+    has_xt_data = "xt_added" in successful_passes.columns and not successful_passes["xt_added"].isna().all()
+
+    if has_xt_data:
+        total_xt = successful_passes["xt_added"].sum()
+        avg_xt_per_pass = successful_passes["xt_added"].mean()
+        positive_xt_passes = successful_passes[successful_passes["xt_added"] > 0]
+        negative_xt_passes = successful_passes[successful_passes["xt_added"] < 0]
+
+        player_xt = successful_passes.groupby("player_name")["xt_added"].sum().sort_values(ascending=False)
+        top_xt_players = [(get_nickname(name), round(xt, 4)) for name, xt in player_xt.head(5).items()]
+
+        xt_by_start_zone = {}
+        for _, row in successful_passes.iterrows():
+            if pd.notna(row.get("location_0")):
+                if row["location_0"] < 40:
+                    zone = "defensive"
+                elif row["location_0"] < 80:
+                    zone = "middle"
+                else:
+                    zone = "attacking"
+                xt_by_start_zone[zone] = xt_by_start_zone.get(zone, 0) + (row.get("xt_added", 0) or 0)
+
+        insights["xt_stats"] = {
+            "total_xt": round(float(total_xt), 4),
+            "avg_xt_per_pass": round(float(avg_xt_per_pass), 6),
+            "positive_xt_passes": len(positive_xt_passes),
+            "negative_xt_passes": len(negative_xt_passes),
+            "top_xt_players": top_xt_players,
+            "xt_by_zone": {k: round(v, 4) for k, v in xt_by_start_zone.items()},
+            "has_data": True,
+        }
+
+        if total_xt > xt_high_threshold:
+            insights["strengths"].append({
+                "type": "high_xt_generation",
+                "value": round(float(total_xt), 3),
+                "message": f"Generated {round(float(total_xt), 3)} total xT from passing, indicating effective threat creation",
+            })
+
+        if len(positive_xt_passes) / len(successful_passes) > 0.4:
+            threat_ratio = len(positive_xt_passes) / len(successful_passes) * 100
+            insights["strengths"].append({
+                "type": "threat_positive_ratio",
+                "value": round(threat_ratio, 1),
+                "message": f"{round(threat_ratio, 1)}% of passes increased threat - a sign of progressive, dangerous passing",
+            })
+
+        if total_xt < xt_low_threshold:
+            severity_threshold = 0.5 * scale_factor
+            insights["vulnerabilities"].append({
+                "type": "low_xt_generation",
+                "severity": "high" if total_xt < severity_threshold else "medium",
+                "value": round(float(total_xt), 3),
+                "message": f"Only {round(float(total_xt), 3)} total xT generated - passing lacks threat despite possession",
+            })
+
+        if len(player_xt) > 0:
+            top_player_xt = player_xt.iloc[0]
+            top_player_share = top_player_xt / total_xt * 100 if total_xt > 0 else 0
+            if top_player_share > 35:
+                insights["vulnerabilities"].append({
+                    "type": "xt_concentration",
+                    "severity": "medium",
+                    "player": get_nickname(player_xt.index[0]),
+                    "value": round(top_player_share, 1),
+                    "message": f"{get_nickname(player_xt.index[0])} accounts for {round(top_player_share, 1)}% of team's threat generation",
+                })
+    else:
+        insights["xt_stats"] = {"has_data": False}
+
+    # === PROGRESSIVE PASSES ===
+    progressive_passes = []
+    for _, row in successful_passes.iterrows():
+        if pd.notna(row.get("location_0")) and pd.notna(row.get("pass_end_location_0")):
+            start_x = row["location_0"]
+            end_x = row["pass_end_location_0"]
+            if end_x - start_x >= 10:
+                progressive_passes.append(row)
+
+    progressive_count = len(progressive_passes)
+    progressive_pct = progressive_count / len(successful_passes) * 100 if len(successful_passes) > 0 else 0
+
+    insights["progressive_stats"] = {
+        "count": progressive_count,
+        "percentage": round(progressive_pct, 1),
+        "total_successful": len(successful_passes),
+    }
+
+    # === PASSING STATS ===
+    insights["passing_stats"] = {
+        "total_attempted": total_passes,
+        "total_successful": len(successful_passes),
+        "total_failed": len(failed_passes),
+        "accuracy": round(pass_accuracy, 1),
+        "per_minute": round(total_passes / max(period_duration, 1), 2),
+    }
+
+    # === PASSES UNDER PRESSURE ===
+    under_pressure = team_passes[team_passes["under_pressure"] == 1.0]
+    pressure_successful = under_pressure[under_pressure["pass_outcome_name"].isna()]
+    pressure_accuracy = len(pressure_successful) / len(under_pressure) * 100 if len(under_pressure) > 0 else 0
+
+    insights["pressure_stats"] = {
+        "passes_under_pressure": len(under_pressure),
+        "pressure_accuracy": round(pressure_accuracy, 1),
+        "normal_accuracy": round(pass_accuracy, 1),
+        "pressure_resistance": round(pressure_accuracy - pass_accuracy, 1) if pass_accuracy > 0 else 0,
+    }
+
+    # === TERRITORIAL ANALYSIS ===
+    def_third = successful_passes[successful_passes["location_0"] < 40]
+    mid_third = successful_passes[(successful_passes["location_0"] >= 40) & (successful_passes["location_0"] < 80)]
+    att_third = successful_passes[successful_passes["location_0"] >= 80]
+
+    final_third_entries = successful_passes[
+        (successful_passes["location_0"] < 80)
+        & (successful_passes["pass_end_location_0"] >= 80)
+    ]
+
+    box_entries = successful_passes[
+        (successful_passes["pass_end_location_0"] > 102)
+        & (successful_passes["pass_end_location_1"] > 18)
+        & (successful_passes["pass_end_location_1"] < 62)
+    ]
+
+    insights["territorial"] = {
+        "defensive_third_passes": len(def_third),
+        "middle_third_passes": len(mid_third),
+        "attacking_third_passes": len(att_third),
+        "final_third_entries": len(final_third_entries),
+        "box_entries": len(box_entries),
+    }
+
+    # === LEFT/RIGHT BALANCE ===
+    left_passes = successful_passes[successful_passes["location_1"] > 40]
+    right_passes = successful_passes[successful_passes["location_1"] <= 40]
+    left_pct = len(left_passes) / len(successful_passes) * 100 if len(successful_passes) > 0 else 50
+    right_pct = len(right_passes) / len(successful_passes) * 100 if len(successful_passes) > 0 else 50
+
+    # === OVER-RELIANCE DETECTION ===
+    player_pass_counts = successful_passes["player_name"].value_counts()
+    if len(player_pass_counts) > 0:
+        top_passer = player_pass_counts.index[0]
+        top_passer_pct = player_pass_counts.iloc[0] / len(successful_passes) * 100
+
+        if top_passer_pct > 25:
+            insights["vulnerabilities"].append({
+                "type": "over_reliance",
+                "severity": "high" if top_passer_pct > 35 else "medium",
+                "player": get_nickname(top_passer),
+                "value": round(top_passer_pct, 1),
+                "message": f"Over-reliance on {get_nickname(top_passer)} ({round(top_passer_pct, 1)}% of build-up passes)",
+            })
+
+    # === LEFT/RIGHT IMBALANCE ===
+    imbalance = abs(left_pct - right_pct)
+    if imbalance > 20:
+        dominant_side = "left" if left_pct > right_pct else "right"
+        insights["vulnerabilities"].append({
+            "type": "side_imbalance",
+            "severity": "high" if imbalance > 30 else "medium",
+            "value": round(imbalance, 1),
+            "message": f"Attack heavily favors {dominant_side} side ({round(max(left_pct, right_pct), 1)}% vs {round(min(left_pct, right_pct), 1)}%)",
+        })
+
+    # === PRESSURE VULNERABILITY ===
+    if len(under_pressure) > min_pressure_situations and pressure_accuracy < 60:
+        insights["vulnerabilities"].append({
+            "type": "pressure_weakness",
+            "severity": "high" if pressure_accuracy < 50 else "medium",
+            "value": round(pressure_accuracy, 1),
+            "message": f"Struggles under pressure ({round(pressure_accuracy, 1)}% accuracy when pressed)",
+        })
+
+    # === STRENGTHS ===
+    if progressive_pct > 15:
+        insights["strengths"].append({
+            "type": "progressive_passing",
+            "value": round(progressive_pct, 1),
+            "message": f"Strong progressive passing ({round(progressive_pct, 1)}% of passes advance 10+ meters)",
+        })
+
+    if pass_accuracy > 85:
+        insights["strengths"].append({
+            "type": "pass_accuracy",
+            "value": round(pass_accuracy, 1),
+            "message": f"Excellent pass accuracy ({round(pass_accuracy, 1)}%)",
+        })
+
+    if len(box_entries) > 5:
+        insights["strengths"].append({
+            "type": "box_penetration",
+            "value": len(box_entries),
+            "message": f"Good penetration into penalty area ({len(box_entries)} entries)",
+        })
+
+    if len(under_pressure) > 10 and pressure_accuracy > 75:
+        insights["strengths"].append({
+            "type": "press_resistance",
+            "value": round(pressure_accuracy, 1),
+            "message": f"Press resistant ({round(pressure_accuracy, 1)}% accuracy under pressure)",
+        })
+
+    # === STRONGEST TRIANGLES ===
+    triangle_counts = defaultdict(int)
+    for _, row in successful_passes.iterrows():
+        passer = row["player_name"]
+        recipient = row["pass_recipient_name"]
+        if pd.notna(passer) and pd.notna(recipient):
+            pair = tuple(sorted([passer, recipient]))
+            triangle_counts[pair] += 1
+
+    top_connections = sorted(triangle_counts.items(), key=lambda x: x[1], reverse=True)[:3]
+    if top_connections:
+        best_pair = top_connections[0]
+        insights["strengths"].append({
+            "type": "strong_connection",
+            "players": [get_nickname(best_pair[0][0]), get_nickname(best_pair[0][1])],
+            "value": best_pair[1],
+            "message": f"Strong partnership: {get_nickname(best_pair[0][0])} - {get_nickname(best_pair[0][1])} ({best_pair[1]} passes)",
+        })
+
+    # === NEW PHASE 1 METRICS ===
+    insights["pass_sequences"] = calculate_pass_sequences(df, team_name)
+    insights["ppda"] = calculate_ppda(df, team_name)
+    insights["pass_directions"] = calculate_pass_directions(df, team_name)
+    insights["field_tilt"] = calculate_field_tilt(df, team_name)
+    insights["team_shape"] = calculate_team_shape(df, team_name)
+
+    # Advanced Network Metrics
+    pass_matrix_adv = defaultdict(lambda: defaultdict(int))
+    all_players_adv = list(set(successful_passes["player_name"].dropna().unique()).union(
+        set(successful_passes["pass_recipient_name"].dropna().unique())
+    ))
+
+    for _, row in successful_passes.iterrows():
+        passer = row["player_name"]
+        recipient = row["pass_recipient_name"]
+        if pd.notna(passer) and pd.notna(recipient):
+            pass_matrix_adv[passer][recipient] += 1
+
+    betweenness = calculate_betweenness_centrality(pass_matrix_adv, all_players_adv)
+    clustering_vals = calculate_clustering_coefficient(pass_matrix_adv, all_players_adv)
+    eigenvector = calculate_eigenvector_centrality(pass_matrix_adv, all_players_adv)
+
+    top_betweenness = sorted(betweenness.items(), key=lambda x: x[1], reverse=True)[:3]
+    top_clustering = sorted(clustering_vals.items(), key=lambda x: x[1], reverse=True)[:3]
+    top_eigenvector = sorted(eigenvector.items(), key=lambda x: x[1], reverse=True)[:3]
+
+    avg_clustering = sum(clustering_vals.values()) / max(len(clustering_vals), 1)
+
+    insights["advanced_network"] = {
+        "top_betweenness": [(get_nickname(p), v) for p, v in top_betweenness],
+        "top_clustering": [(get_nickname(p), v) for p, v in top_clustering],
+        "top_eigenvector": [(get_nickname(p), v) for p, v in top_eigenvector],
+        "avg_clustering_coefficient": round(avg_clustering, 4),
+        "network_cohesion": "High" if avg_clustering > 0.5 else ("Medium" if avg_clustering > 0.3 else "Low"),
+    }
+
+    # PPDA-based strengths/vulnerabilities
+    ppda_val = insights["ppda"].get("ppda", 10)
+    if ppda_val < 7:
+        insights["strengths"].append({
+            "type": "high_press",
+            "value": ppda_val,
+            "message": f"Elite pressing intensity (PPDA: {ppda_val}) - opponent allowed very few passes before defensive action",
+        })
+    elif ppda_val > 15:
+        insights["vulnerabilities"].append({
+            "type": "low_press",
+            "severity": "medium",
+            "value": ppda_val,
+            "message": f"Low pressing intensity (PPDA: {ppda_val}) - opponent given too much time on the ball",
+        })
+
+    # Sequence length
+    avg_seq = insights["pass_sequences"].get("avg_length", 0)
+    if avg_seq > 5:
+        insights["strengths"].append({
+            "type": "possession_control",
+            "value": avg_seq,
+            "message": f"Excellent ball retention (avg {avg_seq:.1f} passes per sequence)",
+        })
+    elif avg_seq < 2.5:
+        insights["vulnerabilities"].append({
+            "type": "poor_retention",
+            "severity": "medium",
+            "value": avg_seq,
+            "message": f"Poor ball retention (avg {avg_seq:.1f} passes per sequence)",
+        })
+
+    # Field tilt
+    tilt = insights["field_tilt"].get("field_tilt", 50)
+    if tilt > 65:
+        insights["strengths"].append({
+            "type": "territorial_dominance",
+            "value": tilt,
+            "message": f"Strong territorial dominance ({tilt:.1f}% of passes in opponent's half)",
+        })
+    elif tilt < 40:
+        insights["vulnerabilities"].append({
+            "type": "territorial_weakness",
+            "severity": "high",
+            "value": tilt,
+            "message": f"Poor territorial presence ({tilt:.1f}% of passes in opponent's half)",
+        })
+
+    # === PERIOD-SPECIFIC VULNERABILITY ANALYSIS ===
+    insights["period_vulnerabilities"] = []
+
+    if period_duration > 60:
+        first_half_df = df[df["period"] == 1]
+        second_half_df = df[df["period"] == 2]
+        half_issues = []
+
+        for half_num, half_df in [(1, first_half_df), (2, second_half_df)]:
+            if len(half_df) == 0:
+                continue
+            half_name = "1st Half" if half_num == 1 else "2nd Half"
+            half_team_passes = half_df[(half_df["team_name"] == team_name) & (half_df["event_type"] == "Pass")]
+            half_successful = half_team_passes[half_team_passes["pass_outcome_name"].isna()]
+
+            if len(half_successful) == 0:
+                continue
+
+            if has_xt_data and "xt_added" in half_successful.columns:
+                half_xt = half_successful["xt_added"].sum()
+                if half_xt < 0.4:
+                    half_issues.append({
+                        "period": half_name, "type": "low_xt_generation",
+                        "value": round(float(half_xt), 3),
+                        "message": f"{half_name}: Only {round(float(half_xt), 3)} xT generated - attack lacked threat",
+                    })
+
+            half_total = len(half_team_passes)
+            half_accuracy = len(half_successful) / half_total * 100 if half_total > 0 else 0
+            if half_accuracy < 70:
+                half_issues.append({
+                    "period": half_name, "type": "low_accuracy",
+                    "value": round(half_accuracy, 1),
+                    "message": f"{half_name}: Pass accuracy dropped to {round(half_accuracy, 1)}%",
+                })
+
+            half_pressure = half_team_passes[half_team_passes["under_pressure"] == 1.0]
+            half_pressure_success = half_pressure[half_pressure["pass_outcome_name"].isna()]
+            if len(half_pressure) >= 5:
+                half_pressure_acc = len(half_pressure_success) / len(half_pressure) * 100
+                if half_pressure_acc < 55:
+                    half_issues.append({
+                        "period": half_name, "type": "pressure_weakness",
+                        "value": round(half_pressure_acc, 1),
+                        "message": f"{half_name}: Struggled under pressure ({round(half_pressure_acc, 1)}% accuracy)",
+                    })
+
+            half_in_opp = half_successful[half_successful["location_0"] >= 60]
+            half_tilt = len(half_in_opp) / len(half_successful) * 100 if len(half_successful) > 0 else 50
+            if half_tilt < 35:
+                half_issues.append({
+                    "period": half_name, "type": "territorial_weakness",
+                    "value": round(half_tilt, 1),
+                    "message": f"{half_name}: Poor territorial presence ({round(half_tilt, 1)}% in opponent's half)",
+                })
+
+        for issue in half_issues:
+            insights["period_vulnerabilities"].append(issue)
+
+        if half_issues:
+            first_half_issues = [i for i in half_issues if i["period"] == "1st Half"]
+            second_half_issues = [i for i in half_issues if i["period"] == "2nd Half"]
+            summary_parts = []
+            if first_half_issues:
+                summary_parts.append(f"1st Half had {len(first_half_issues)} issue(s)")
+            if second_half_issues:
+                summary_parts.append(f"2nd Half had {len(second_half_issues)} issue(s)")
+            insights["period_vulnerability_summary"] = {
+                "has_issues": True,
+                "total_issues": len(half_issues),
+                "first_half_issues": len(first_half_issues),
+                "second_half_issues": len(second_half_issues),
+                "summary": " | ".join(summary_parts),
+                "note": "Full match metrics may mask period-specific weaknesses",
+            }
+        else:
+            insights["period_vulnerability_summary"] = {
+                "has_issues": False, "total_issues": 0,
+                "summary": "Performance was consistent across both halves",
+            }
+
+    # Generate narrative insights
+    insights["narrative"] = generate_narrative_insights(
+        insights, team_name, pass_accuracy, len(successful_passes)
+    )
+
+    return insights
+
+
+# ---------------------------------------------------------------------------
+# NARRATIVE INSIGHTS
+# ---------------------------------------------------------------------------
+def generate_narrative_insights(insights, team_name, pass_accuracy, total_passes):
+    """Professional narrative — matches legacy structure with overview, analysis, recommendations."""
+    overview_parts = [
+        f"{team_name} completed {total_passes} passes with an accuracy of {pass_accuracy:.1f}%."
+    ]
+
+    # Progressive stats
+    prog = insights.get("progressive_stats", {})
+    prog_pct = prog.get("percentage", 0)
+    prog_count = prog.get("count", 0)
+    if prog_pct > 18:
+        overview_parts.append(f"An impressive {prog_pct}% of passes were progressive ({prog_count} passes advancing 10+ meters).")
+    elif prog_pct > 12:
+        overview_parts.append(f"{prog_pct}% of passes were progressive, showing good forward intent.")
+    elif prog_pct > 0:
+        overview_parts.append(f"Only {prog_pct}% of passes were progressive ({prog_count} passes).")
+
+    # Box entries
+    terr = insights.get("territorial", {})
+    box_entries = terr.get("box_entries", 0)
+    if box_entries >= 8:
+        overview_parts.append(f"Excellent penalty box penetration with {box_entries} entries.")
+    elif box_entries >= 4:
+        final_entries = terr.get("final_third_entries", 0)
+        if final_entries > 0:
+            conversion = round(box_entries / final_entries * 100, 1) if final_entries > 0 else 0
+            overview_parts.append(f"{box_entries} penalty box entries from {final_entries} final third entries ({conversion}% conversion).")
+
+    # xT
+    xt_stats = insights.get("xt_stats", {})
+    if xt_stats.get("has_data"):
+        total_xt = xt_stats.get("total_xt", 0)
+        if total_xt > 1.5:
+            overview_parts.append(f"Generated {total_xt:.3f} total xT, indicating strong attacking threat through passing.")
+        elif total_xt > 0.8:
+            overview_parts.append(f"Generated {total_xt:.3f} total xT from passing.")
+
+    overview = " ".join(overview_parts)
+
+    # Analysis
+    analysis_parts = []
+
+    # xT breakdown
+    if xt_stats.get("has_data"):
+        xt_zone = xt_stats.get("xt_by_zone", {})
+        top_players = xt_stats.get("top_xt_players", [])
+        if xt_zone:
+            zone_parts = [f"{k}: {v:.3f}" for k, v in sorted(xt_zone.items(), key=lambda x: x[1], reverse=True)]
+            analysis_parts.append(f"xT breakdown by zone: {', '.join(zone_parts)}.")
+        if top_players:
+            player_parts = [f"{p[0]} ({p[1]:.3f})" for p in top_players[:3]]
+            analysis_parts.append(f"Top threat creators: {', '.join(player_parts)}.")
+
+    # Territorial
+    def_passes = terr.get("defensive_third_passes", 0)
+    mid_passes = terr.get("middle_third_passes", 0)
+    att_passes = terr.get("attacking_third_passes", 0)
+    total_terr = def_passes + mid_passes + att_passes
+    if total_terr > 0:
+        analysis_parts.append(
+            f"Territorial distribution: {round(att_passes/total_terr*100,1)}% attacking, "
+            f"{round(mid_passes/total_terr*100,1)}% middle, {round(def_passes/total_terr*100,1)}% defensive third."
+        )
+
+    # Pressure
+    pressure = insights.get("pressure_stats", {})
+    p_acc = pressure.get("pressure_accuracy", 0)
+    n_acc = pressure.get("normal_accuracy", 0)
+    p_resist = pressure.get("pressure_resistance", 0)
+    if pressure.get("passes_under_pressure", 0) > 0:
+        analysis_parts.append(
+            f"Under pressure: {p_acc}% accuracy vs {n_acc}% normally ({p_resist:+.1f}pp)."
+        )
+
+    analysis = " ".join(analysis_parts)
+
+    # Recommendations
+    recommendations = []
+    # Over-reliance
+    for v in insights.get("vulnerabilities", []):
+        if v.get("type") == "over_reliance":
+            recommendations.append({
+                "title": "Diversify Build-up",
+                "text": v.get("message", ""),
+            })
+        elif v.get("type") == "side_imbalance":
+            recommendations.append({
+                "title": "Balance Width",
+                "text": v.get("message", ""),
+            })
+        elif v.get("type") == "pressure_weakness":
+            recommendations.append({
+                "title": "Improve Press Resistance",
+                "text": v.get("message", ""),
+            })
+        elif v.get("type") == "low_xt_generation":
+            recommendations.append({
+                "title": "Increase Attacking Threat",
+                "text": v.get("message", ""),
+            })
+
+    if prog_pct < 12 and box_entries < 4:
+        recommendations.append({
+            "title": "Improve Progression",
+            "text": f"Low progressive passing ({prog_pct}%) and few box entries ({box_entries}) suggest need for more direct play.",
+        })
+
+    if not recommendations:
+        recommendations.append({
+            "title": "Maintain Approach",
+            "text": "Performance was well-balanced with no critical vulnerabilities.",
+        })
+
+    return {
+        "overview": overview,
+        "analysis": analysis,
+        "recommendations": recommendations,
+    }
+
+
+# ---------------------------------------------------------------------------
+# TIME INTERVALS
+# ---------------------------------------------------------------------------
 def calculate_time_intervals(df, team_name, interval_minutes=15):
     """Network metrics for each time interval — matches legacy."""
     intervals = []
@@ -2474,6 +3036,26 @@ def handle_network(cmd):
     }
 
 
+def handle_insights(cmd):
+    match_date = cmd.get("match_date", "")
+    team = cmd.get("team", "")
+    period = cmd.get("period", None)
+
+    if match_date not in MATCH_DATA:
+        return {"error": f"Match {match_date} not found"}
+
+    mdf = MATCH_DATA[match_date].copy()
+    if period is not None:
+        mdf = mdf[mdf["period"] == period]
+
+    if not team:
+        teams = mdf["team_name"].dropna().unique().tolist()
+        team = teams[0] if teams else ""
+
+    insights = calculate_advanced_insights(mdf, team)
+    return {"team": team, "match_date": match_date, "period": period, **insights}
+
+
 def handle_compare(cmd):
     match_date = cmd.get("match_date", "")
     period = cmd.get("period", None)
@@ -2734,26 +3316,64 @@ def handle_player(cmd):
 # ---------------------------------------------------------------------------
 # COMMAND ROUTER
 # ---------------------------------------------------------------------------
+def handle_upload_csv(cmd):
+    """Register a user-uploaded match CSV under a chosen key.
+    Schema must match the StatsBomb event format the engine expects."""
+    csv_path = cmd.get("csv_path", "")
+    match_name = (cmd.get("match_name") or "").strip()
+    if not csv_path or not os.path.exists(csv_path):
+        return {"error": f"CSV not found at {csv_path}"}
+    try:
+        df = pd.read_csv(csv_path)
+    except Exception as e:
+        return {"error": f"Failed to read CSV: {e}"}
+
+    required = {"team_name", "event_type", "minute"}
+    missing = required - set(df.columns)
+    if missing:
+        return {"error": f"CSV is missing required columns: {sorted(missing)}"}
+
+    # xT column is optional; if absent, fill with 0 so timeline/verdict don't crash
+    if "xt_added" not in df.columns:
+        df["xt_added"] = 0.0
+
+    key = match_name or f"uploaded_{int(time.time())}"
+    # Ensure uniqueness — if the key already exists, append a counter
+    base_key = key
+    i = 1
+    while key in MATCH_DATA:
+        i += 1
+        key = f"{base_key}_{i}"
+
+    MATCH_DATA[key] = df
+    teams = df["team_name"].dropna().unique().tolist()
+    return {
+        "status": "ok",
+        "match_date": key,
+        "teams": teams,
+        "events": len(df),
+        "matches_loaded": len(MATCH_DATA),
+    }
 
 
-# ---------------------------------------------------------------------------
-# COMMAND ROUTER
-# ---------------------------------------------------------------------------
 COMMAND_HANDLERS = {
     "health": handle_health,
     "matches": handle_matches,
     "teams": handle_teams,
     "network": handle_network,
+    "insights": handle_insights,
     "compare": handle_compare,
+    "timeline": handle_timeline,
+    "goals": handle_goals,
     "tactical": handle_tactical,
     "tactical_map": handle_tactical_map,
     "zone_directions": handle_zone_directions,
     "zone_connections": handle_zone_connections,
-    "timeline": handle_timeline,
-    "goals": handle_goals,
     "shots": handle_shots,
     "player": handle_player,
+    "upload_csv": handle_upload_csv,
 }
+
 
 def handle_command(cmd):
     command = cmd.get("command", "")
