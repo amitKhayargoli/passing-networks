@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Passing Networks Studio</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Passing Networks <span>Studio</span></h1>
+    <p class="sub">Build and analyse a full passing network from real match data - network, centrality, tactical maps and the match story, end to end.</p>
+  </header>
+
+  <section class="bar">
+    <label>Match
+      <select id="match"><option value="">Loading matches...</option></select>
+    </label>
+    <label>Add your own match(es)
+      <span class="upload">
+        <input type="file" id="csvfile" accept=".csv,.xlsx" />
+        <input type="text" id="csvname" placeholder="name (CSV only)" />
+        <button id="uploadBtn" class="btn small">Upload</button>
+      </span>
+    </label>
+    <div id="teams-legend" class="legend"></div>
+  </section>
+  <div id="uploadMsg" class="uploadmsg"></div>
+
+  <nav class="steps" id="steps">
+    <button data-step="1" class="active">1 · Load</button>
+    <button data-step="2">2 · Network</button>
+    <button data-step="3">3 · Centrality</button>
+    <button data-step="4">4 · Tactical</button>
+    <button data-step="5">5 · Match Story</button>
+    <button data-step="6">6 · Report</button>
+  </nav>
+
+  <main id="content">
+    <p class="muted pad">Pick a match above to begin.</p>
+  </main>
+
+
+  <script src="/script.js"></script>
+</body>
+</html>
